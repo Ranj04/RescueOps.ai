@@ -10,8 +10,8 @@
 crewai==1.15.52
 litellm==1.113.4
 openai==2.54.0
-instructor==1.15.4
-pydantic==2.12.5
+instructor==1.18.0
+pydantic==2.14.4
 fastapi==0.168.1
 uvicorn[standard]==0.57.0
 traceloop-sdk==0.64.1
