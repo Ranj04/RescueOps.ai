@@ -21,7 +21,8 @@ import json
 import time
 from datetime import datetime, timezone
 
-EVENT_LIMIT = 100  # get_messages hard-caps limit at 100 (MemoryValidationError above); demo incidents emit ~20
+# get_messages hard-caps at 100, and RECON-B0 documents no paging cursor/offset.
+EVENT_LIMIT = 100
 
 
 def _cid(incident_id):
@@ -78,7 +79,8 @@ class Storage:
             messages = self._store.get_messages(
                 _cid(incident_id), limit=EVENT_LIMIT, order="asc"
             ) or []
-        except Exception:
+        except Exception as e:
+            print(f"event read failed: {type(e).__name__}: {e}")
             return []
         events = []
         for i, msg in enumerate(messages):
