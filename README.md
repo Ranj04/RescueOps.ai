@@ -81,6 +81,15 @@ The default policy gives the Commander four decision points:
 request. A paused incident can therefore survive a serverless boundary and resume after a
 web or SMS decision.
 
+The incident agent resumes only from an approval event that `/api/approval` (web panel or
+SMS webhook) recorded in the incident's event stream; a decision sent in the resume
+request body is ignored.
+
+There is no login on the public endpoints. The `/api` POST routes and the `incident`,
+`eval` and `chat` agents instead enforce per-client and per-container rate limits, a
+64 KiB body cap and input validation. Limits are held in memory per warm container, so
+they are approximate across instances.
+
 ## Event stream
 
 Every meaningful action follows one envelope:
@@ -155,7 +164,7 @@ architecture above is not yet fully shipped.
 | Commander factory and `policy.json` state-machine core | Live-wired into `pipeline.py`; Commander consulted at every `commander_decides` point, illegal moves overruled, retries capped |
 | Event envelope, validation, and gapless local sequencing | Implemented and emitted end-to-end by `pipeline.py`; `agents/incident` publishes events to the Makers store and `/api/events` reads them back |
 | Makers session/KV persistence | Implemented: paused runs are snapshotted in the agent `context.store`; events, incidents, chaos flags and eval results go through `cloud-functions/_storage.py` |
-| Production dashboard integration | Implemented: `web/` runs incidents through `agents/incident`, polls `/api/events`, and records approvals through `/api/approval` |
+| Production dashboard integration | Implemented: `web/` runs incidents through `agents/incident`, polls `/api/events`, and resumes only after `/api/approval` records a decision |
 | SMS, Ops Floor, sec-ops pack | Implemented in code (SMS and sec-ops have tests): outbound SMS (`notify.py`), Twilio inbound approvals (`/api/sms/inbound`), `web/OpsFloor.jsx`, and `packs/sec-ops/` |
 
 The prior-prototype files (TrueFoundry `config.py`, the Streamlit app, the old FastAPI
