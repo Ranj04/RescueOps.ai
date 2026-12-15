@@ -3,6 +3,8 @@
 
 # Secrets
 .env
+.env.*
+!.env.template
 
 # Agent/editor skills (installed via npx skills add; not project code)
 .agents/
@@ -16,13 +18,10 @@ venv/
 .pytest_cache/
 
 # Frontend
-frontend/node_modules/
-frontend/dist/
 node_modules/
 dist/
 
 # Tencent Cloud EdgeOne
-.env
 .edgeone/*
 .tef_dist/*
   
