@@ -137,7 +137,7 @@ def test_chat_rejects_non_string_and_long_questions_before_store_read(monkeypatc
     assert _drive(chat_handler, _Context({"question": "q" * 2001}))[0]["error"] == "question is invalid"
 
 
-def test_agent_client_key_prefers_edgeone_then_forwarded_ip(monkeypatch):
+def test_agent_client_key_uses_edgeone_ip_and_ignores_forwarded_for(monkeypatch):
     calls = []
     monkeypatch.setattr(chat_handler, "allow", lambda *args: calls.append(args) or False)
     _drive(chat_handler, _Context({}, headers={
@@ -150,4 +150,5 @@ def test_agent_client_key_prefers_edgeone_then_forwarded_ip(monkeypatch):
     _drive(chat_handler, _Context({}, headers={
         "X-Forwarded-For": "198.51.100.1, 198.51.100.2",
     }))
-    assert calls[0][1] == "198.51.100.1"
+    # X-Forwarded-For is client-controlled; it must not pick the rate-limit bucket.
+    assert calls[0][1] == "limit-test-conversation"

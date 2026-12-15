@@ -37,9 +37,6 @@ def _client_key(request, conversation_id: str) -> str:
         client_ip = headers.get("EO-Client-IP")
         if client_ip:
             return str(client_ip).strip()
-        forwarded = headers.get("X-Forwarded-For")
-        if forwarded:
-            return str(forwarded).split(",", 1)[0].strip()
     return conversation_id
 
 

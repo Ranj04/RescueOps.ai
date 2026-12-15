@@ -117,9 +117,6 @@ class handler(BaseHTTPRequestHandler):
         client_ip = self.headers.get("EO-Client-IP")
         if client_ip:
             return client_ip.strip()
-        forwarded = self.headers.get("X-Forwarded-For")
-        if forwarded:
-            return forwarded.split(",", 1)[0].strip()
         return self.client_address[0]
 
     def _post_rejection(self, path, status, message):
