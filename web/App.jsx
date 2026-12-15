@@ -102,11 +102,7 @@ export default function App() {
             resumedSeq.current = e.seq;
             setRunning(true);
             api
-              .resumeIncident(incidentId, {
-                approved: e.type === "approval_granted",
-                approver: e.payload?.approver || "human-ui",
-                note: e.payload?.note || "",
-              })
+              .resumeIncident(incidentId)
               .catch(() => {}) // "no paused incident" = another client resumed
               .finally(() => live && setRunning(false));
           }

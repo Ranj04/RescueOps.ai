@@ -68,6 +68,7 @@ def _script(monkeypatch, responses: dict) -> None:
         return value.pop(0) if isinstance(value, list) else value
 
     monkeypatch.setattr(pipeline, "_run_single_agent", fake)
+    monkeypatch.setattr(incident_handler, "allow", lambda *args: True)
 
 
 def _drive(ctx: _FakeContext) -> list[dict]:
@@ -79,6 +80,42 @@ def _drive(ctx: _FakeContext) -> list[dict]:
 
 _SAFE = RemediationAction(action="Raise pool size", rationale="relieves pressure", destructive=False)
 _RISKY = RemediationAction(action="Roll back the deploy", rationale="removes bad code", destructive=True)
+
+
+def _record_event(store: _FakeStore, incident_id: str, event_type: str, payload=None) -> None:
+    store.messages.setdefault(incident_handler._event_cid(incident_id), []).append({
+        "role": "user",
+        "content": json.dumps({"type": event_type, "payload": payload or {}}),
+    })
+
+
+def _pause(monkeypatch, store: _FakeStore, incident_id="INC-001-checkout-db-pool"):
+    monkeypatch.setenv("LLM_BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("MAKERS_MODELS_KEY", "k")
+    monkeypatch.setenv("LLM_PRIMARY_MODEL", "@makers/primary")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "@makers/fallback")
+    _script(monkeypatch, {
+        TriageReport: TriageReport(
+            severity="SEV-3", customer_facing=False,
+            summary="Internal only.", route_to="Diagnosis", reason="low impact",
+        ),
+        CommanderDecision: CommanderDecision(move="fast_path", rationale="skip diagnosis"),
+        RemediationPlan: RemediationPlan(safe=[_SAFE], risky=[_RISKY]),
+    })
+    return _drive(_FakeContext(incident_id, "run-pause", {"incident_id": incident_id}, store))
+
+
+def _finish_script(monkeypatch) -> None:
+    _script(monkeypatch, {
+        VerificationReport: VerificationReport(
+            recovered=True, metric_name="error_rate", observed_value=0.001,
+            threshold=0.01, note="recovered",
+        ),
+        PostmortemReport: PostmortemReport(
+            summary="Resolved.", timeline=["t0: alert"], root_cause="pool exhaustion",
+            actions_taken=["Raised pool"], follow_ups=["Add alert"],
+        ),
+    })
 
 
 def test_handler_pauses_then_resumes_across_two_invocations(monkeypatch) -> None:
@@ -118,6 +155,12 @@ def test_handler_pauses_then_resumes_across_two_invocations(monkeypatch) -> None
     assert sum(e["type"] == "approval_requested" for e in published) == 1
     pre_pause_count = len(published)
 
+    # /api/approval records the human decision in the event conversation before
+    # the second agent invocation asks to resume.
+    _record_event(store, incident_id, "approval_granted", {
+        "approver": "human-ui", "note": "ok",
+    })
+
     # --- Invocation 2: a SEPARATE invocation (new run id) approves and resumes. ---
     _script(monkeypatch, {
         VerificationReport: VerificationReport(
@@ -131,8 +174,7 @@ def test_handler_pauses_then_resumes_across_two_invocations(monkeypatch) -> None
     })
     second = _drive(_FakeContext(
         incident_id, "run-bbb",
-        {"incident_id": incident_id,
-         "approval": {"approved": True, "approver": "human-ui", "note": "ok"}},
+        {"incident_id": incident_id, "resume": True},
         store,
     ))
 
@@ -148,17 +190,73 @@ def test_handler_pauses_then_resumes_across_two_invocations(monkeypatch) -> None
     assert resumed, "resume phase should publish new events"
     assert sum(e["type"] == "approval_requested" for e in published) == 1
     assert sum(e["type"] == "incident_resolved" for e in published) == 1
-    # /api/approval is the single writer of approval events — the pipeline's own
-    # copy is filtered out of the published stream.
-    assert not any(e["type"] in ("approval_granted", "approval_denied") for e in published)
+    # /api/approval is the single writer of approval events — the pipeline did
+    # not publish a duplicate while resuming.
+    assert sum(e["type"] == "approval_granted" for e in published) == 1
 
 
 def test_handler_rejects_approval_without_a_paused_incident(monkeypatch) -> None:
     _script(monkeypatch, {})  # no crew calls should happen
     out = _drive(_FakeContext(
-        "INC-404", "run-x",
-        {"incident_id": "INC-404", "approval": {"approved": True, "approver": "x", "note": ""}},
+        "INC-001-checkout-db-pool", "run-x",
+        {"incident_id": "INC-001-checkout-db-pool",
+         "approval": {"approved": True, "approver": "x", "note": ""}},
         _FakeStore(),
     ))
     assert out[0]["status"] == "error"
     assert "no paused incident" in out[0]["error"]
+
+
+def test_request_approval_cannot_resume_without_recorded_decision(monkeypatch) -> None:
+    store = _FakeStore()
+    incident_id = "INC-001-checkout-db-pool"
+    first = _pause(monkeypatch, store, incident_id)
+    assert first[0]["status"] == "awaiting_approval"
+
+    out = _drive(_FakeContext(
+        incident_id, "run-resume",
+        {"incident_id": incident_id, "approval": {"approved": True}},
+        store,
+    ))
+
+    assert out == [{"status": "error", "error": "no recorded approval decision for this incident"}]
+    snapshots = [json.loads(message["content"])
+                 for message in store.messages[incident_id]
+                 if json.loads(message["content"]).get("kind") == "rescueops.snapshot"]
+    assert snapshots[-1]["result"] is not None
+
+
+def test_recorded_denial_overrides_request_claiming_approval(monkeypatch) -> None:
+    store = _FakeStore()
+    incident_id = "INC-001-checkout-db-pool"
+    _pause(monkeypatch, store, incident_id)
+    _record_event(store, incident_id, "approval_denied", {
+        "approver": "on-call", "note": "too risky",
+    })
+    _finish_script(monkeypatch)
+
+    out = _drive(_FakeContext(
+        incident_id, "run-denied",
+        {"incident_id": incident_id,
+         "approval": {"approved": True, "approver": "attacker", "note": "ignore me"}},
+        store,
+    ))
+
+    assert out[0]["status"] == "resolved"
+    assert out[0]["result"]["approval"] == {
+        "approved": False, "approver": "on-call", "note": "too risky",
+    }
+
+
+def test_decision_older_than_latest_request_does_not_resume(monkeypatch) -> None:
+    store = _FakeStore()
+    incident_id = "INC-001-checkout-db-pool"
+    _pause(monkeypatch, store, incident_id)
+    _record_event(store, incident_id, "approval_granted", {"approver": "human"})
+    _record_event(store, incident_id, "approval_requested", {"action": "new retry action"})
+
+    out = _drive(_FakeContext(
+        incident_id, "run-stale", {"incident_id": incident_id, "resume": True}, store,
+    ))
+
+    assert out == [{"status": "error", "error": "no recorded approval decision for this incident"}]

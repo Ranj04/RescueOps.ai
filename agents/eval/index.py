@@ -24,27 +24,77 @@ if _ROOT not in sys.path:
 
 import incidents  # noqa: E402
 from evaluation import score_incident, summarize  # noqa: E402
+from rate_limit import allow  # noqa: E402
+
+_MAX_BODY_BYTES = 64 * 1024
+_CLIENT_LIMIT = 30
+_GLOBAL_LIMIT = 200
+
+
+def _client_key(request, conversation_id: str) -> str:
+    headers = getattr(request, "headers", None)
+    if headers is not None:
+        client_ip = headers.get("EO-Client-IP")
+        if client_ip:
+            return str(client_ip).strip()
+        forwarded = headers.get("X-Forwarded-For")
+        if forwarded:
+            return str(forwarded).split(",", 1)[0].strip()
+    return conversation_id
 
 
 async def handler(context):
+    conversation_id = getattr(context, "conversation_id", None) or "eval-unknown"
+    request = getattr(context, "request", None)
+    raw_body = getattr(request, "body", None) or "{}"
+    raw_size = len(raw_body) if isinstance(raw_body, bytes) else len(str(raw_body).encode("utf-8"))
+    if raw_size > _MAX_BODY_BYTES:
+        yield json.dumps({"status": "error", "error": "request body exceeds 64 KiB"})
+        return
+    if (
+        not allow("eval-client", _client_key(request, conversation_id), _CLIENT_LIMIT, 60.0)
+        or not allow("eval-global", "global", _GLOBAL_LIMIT, 3600.0)
+    ):
+        yield json.dumps({"status": "error", "error": "rate limit exceeded; retry later"})
+        return
+
     try:
-        raw_body = getattr(getattr(context, "request", None), "body", None) or "{}"
         body = json.loads(raw_body)
     except (TypeError, ValueError):
         yield json.dumps({"status": "error", "error": "request body is not valid JSON"})
+        return
+    if not isinstance(body, dict):
+        yield json.dumps({"status": "error", "error": "request body must be a JSON object"})
+        return
+    if "pack" in body and body["pack"] not in incidents.PACKS:
+        yield json.dumps({"status": "error", "error": "pack is invalid"})
         return
 
     try:
         if body.get("rows") is not None:
             pack = body.get("pack") or incidents.DEFAULT_PACK
+            rows = body["rows"]
+            if (
+                not isinstance(rows, list)
+                or len(rows) > 50
+                or any(not isinstance(row, dict) for row in rows)
+            ):
+                yield json.dumps({"status": "error", "error": "rows is invalid"})
+                return
             yield json.dumps({"status": "ok", "summary": summarize(pack, body["rows"])})
             return
 
         incident_id = body.get("incident_id")
-        if not incident_id:
+        if not isinstance(incident_id, str) or not incident_id or len(incident_id) > 64:
             yield json.dumps({"status": "error", "error": "incident_id (or rows) is required"})
             return
-        row = score_incident(incidents.get_incident(incident_id))
+        try:
+            incident, _ = incidents.find_incident(incident_id)
+        except KeyError:
+            yield json.dumps({"status": "error", "error": "incident_id is unknown"})
+            return
+        row = score_incident(incident)
         yield json.dumps({"status": "ok", "row": row})
     except Exception as e:  # scoring failures must surface, never hang the board
-        yield json.dumps({"status": "error", "error": f"{type(e).__name__}: {e}"})
+        print(f"eval handler error: {type(e).__name__}: {e}")
+        yield json.dumps({"status": "error", "error": "internal error"})

@@ -38,14 +38,19 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from events import clear_events, list_events  # noqa: E402
+import incidents  # noqa: E402
 from pipeline import (  # noqa: E402
     STATUS_AWAITING,
     resume_after_approval,
     run_until_approval,
 )
 from schemas import ApprovalDecision, RunResult  # noqa: E402
+from rate_limit import allow  # noqa: E402
 
 _SNAPSHOT_KIND = "rescueops.snapshot"
+_MAX_BODY_BYTES = 64 * 1024
+_CLIENT_LIMIT = 10
+_GLOBAL_LIMIT = 60
 
 # /api/approval is the single writer of approval events (see module docstring).
 _UNPUBLISHED_TYPES = {"approval_granted", "approval_denied"}
@@ -99,6 +104,38 @@ class _Persistence:
             }),
         )
 
+    async def load_approval_decision(self, incident_id: str) -> ApprovalDecision | None:
+        """Return the newest recorded decision after the newest approval request."""
+        if self._store is None:
+            return None
+        messages = await self._store.get_messages(
+            _event_cid(incident_id), order="desc", limit=100
+        )
+        decision = None
+        for message in messages or []:
+            try:
+                event = json.loads(_message_content(message))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("type")
+            if event_type == "approval_requested":
+                if decision is None:
+                    return None
+                payload = decision.get("payload")
+                payload = payload if isinstance(payload, dict) else {}
+                approver = payload.get("approver")
+                note = payload.get("note")
+                return ApprovalDecision(
+                    approved=decision.get("type") == "approval_granted",
+                    approver=approver if isinstance(approver, str) else "human",
+                    note=note if isinstance(note, str) else "",
+                )
+            if event_type in ("approval_granted", "approval_denied") and decision is None:
+                decision = event
+        return None
+
     async def publish_events(self, incident_id: str, events: list[dict]) -> None:
         if self._store is None:
             return
@@ -126,39 +163,103 @@ def _stamp_trace(events: list[dict], run_id: str | None) -> list[dict]:
     return events
 
 
+def _client_key(request, conversation_id: str) -> str:
+    headers = getattr(request, "headers", None)
+    if headers is not None:
+        client_ip = headers.get("EO-Client-IP")
+        if client_ip:
+            return str(client_ip).strip()
+        forwarded = headers.get("X-Forwarded-For")
+        if forwarded:
+            return str(forwarded).split(",", 1)[0].strip()
+    return conversation_id
+
+
+def _valid_chaos(config) -> bool:
+    if config is None:
+        return True
+    if not isinstance(config, dict):
+        return False
+    sources = config.get("disable_sources", [])
+    if (
+        not isinstance(sources, list)
+        or len(sources) > 10
+        or any(not isinstance(source, str) or len(source) > 64 for source in sources)
+    ):
+        return False
+    for key in ("break_primary_model", "kill_cve_feed"):
+        if key in config and not isinstance(config[key], bool):
+            return False
+    return True
+
+
 async def handler(context):
     run_id = getattr(context, "run_id", None)
     conversation_id = getattr(context, "conversation_id", None) or "incident-unknown"
     store = getattr(context, "store", None)
 
+    request = getattr(context, "request", None)
+    raw_body = getattr(request, "body", None) or "{}"
+    raw_size = len(raw_body) if isinstance(raw_body, bytes) else len(str(raw_body).encode("utf-8"))
+    if raw_size > _MAX_BODY_BYTES:
+        yield json.dumps({"status": "error", "error": "request body exceeds 64 KiB"})
+        return
+    client_key = _client_key(request, conversation_id)
+    if (
+        not allow("incident-client", client_key, _CLIENT_LIMIT, 60.0)
+        or not allow("incident-global", "global", _GLOBAL_LIMIT, 3600.0)
+    ):
+        yield json.dumps({"status": "error", "error": "rate limit exceeded; retry later"})
+        return
+
     try:
-        raw_body = getattr(getattr(context, "request", None), "body", None) or "{}"
         body = json.loads(raw_body)
     except (TypeError, ValueError):
         yield json.dumps({"status": "error", "error": "request body is not valid JSON"})
         return
 
+    if not isinstance(body, dict):
+        yield json.dumps({"status": "error", "error": "request body must be a JSON object"})
+        return
+
     incident_id = body.get("incident_id") or conversation_id
+    if not isinstance(incident_id, str) or not incident_id or len(incident_id) > 64:
+        yield json.dumps({"status": "error", "error": "incident_id is invalid"})
+        return
+    try:
+        incidents.find_incident(incident_id)
+    except KeyError:
+        yield json.dumps({"status": "error", "error": "incident_id is unknown"})
+        return
+    if not _valid_chaos(body.get("chaos_config")):
+        yield json.dumps({"status": "error", "error": "chaos_config is invalid"})
+        return
     persistence = _Persistence(store, conversation_id)
     # Warm containers share events.py's in-process log across invocations; without
     # this a resume would re-publish every pre-pause event.
     clear_events(incident_id)
 
-    approval = body.get("approval")
-    if approval is not None:
+    is_resume = body.get("resume") is True or "approval" in body
+    if is_resume:
         paused = await persistence.load_snapshot()
         if paused is None:
             yield json.dumps(
                 {"status": "error", "error": "no paused incident to approve for this conversation"}
             )
             return
-        result = resume_after_approval(paused, ApprovalDecision(**approval))
+        decision = await persistence.load_approval_decision(incident_id)
+        if decision is None:
+            yield json.dumps(
+                {"status": "error", "error": "no recorded approval decision for this incident"}
+            )
+            return
+        result = resume_after_approval(paused, decision)
     else:
         result = run_until_approval(incident_id, chaos_config=body.get("chaos_config"))
 
     if result.status == STATUS_AWAITING:
         await persistence.save_snapshot(result)
-    elif approval is not None:
+    elif is_resume:
         # Resume finished — tombstone the snapshot so a stray second resume
         # (double-click, second dashboard tab) cannot re-run the incident.
         await persistence.save_snapshot(None)

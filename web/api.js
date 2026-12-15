@@ -69,8 +69,8 @@ export const api = {
   // Real runner (agents/incident) — one conversation per incident run.
   runIncident: (incident_id, chaos_config) =>
     agentReq("/incident", cid("run", incident_id), { incident_id, chaos_config }),
-  resumeIncident: (incident_id, approval) =>
-    agentReq("/incident", cid("run", incident_id), { incident_id, approval }),
+  resumeIncident: (incident_id) =>
+    agentReq("/incident", cid("run", incident_id), { incident_id, resume: true }),
 
   // Eval runner (agents/eval) — one invocation per incident, then finalize.
   scoreIncident: (incident_id) =>
