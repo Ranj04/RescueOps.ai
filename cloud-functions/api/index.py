@@ -213,6 +213,12 @@ class handler(BaseHTTPRequestHandler):
                         or not isinstance(incident.get("id"), str)
                         or not incident["id"]
                         or len(incident["id"]) > 64
+                        # The picker renders these as text; non-strings crash it.
+                        or any(
+                            not isinstance(incident.get(field, ""), str)
+                            or len(incident.get(field, "")) > 500
+                            for field in ("title", "alert")
+                        )
                         for incident in incidents
                     )
                 ):

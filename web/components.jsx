@@ -37,7 +37,12 @@ export function StatusStrip({ status, incident }) {
     <div className={`status-strip st-${status}`}>
       <span className="lamp" />
       <span className="st-label">{label}</span>
-      {incident && <span className="st-alert">{incident.alert}</span>}
+      {incident && (
+        <span className="st-alert">
+          {/* sec-ops alerts are objects; render their message, never the object */}
+          {typeof incident.alert === "string" ? incident.alert : incident.alert?.message || ""}
+        </span>
+      )}
     </div>
   );
 }

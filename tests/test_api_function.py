@@ -139,6 +139,8 @@ def test_sms_rate_limit_returns_twiml(monkeypatch):
         ("GET", "/api/incidents?pack=../../bad", None),
         ("GET", "/api/eval?pack=UPPER", None),
         ("POST", "/api/incidents", {"pack": "it-ops", "incidents": [{"id": 42}]}),
+        ("POST", "/api/incidents", {"pack": "it-ops", "incidents": [{"id": "INC-1", "alert": {}}]}),
+        ("POST", "/api/incidents", {"pack": "it-ops", "incidents": [{"id": "INC-1", "title": "t" * 501}]}),
         ("POST", "/api/incidents", {"pack": "bad_pack", "incidents": []}),
         ("POST", "/api/chaos", {"disable_sources": "logs"}),
         ("POST", "/api/chaos", {"break_primary_model": 1}),

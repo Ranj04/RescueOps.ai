@@ -15,13 +15,19 @@ from pathlib import Path
 BASE = sys.argv[1] if len(sys.argv) > 1 else "https://rescueops-dpj9utykdvs3.edgeone.dev"
 PACKS_DIR = Path(__file__).resolve().parent.parent / "packs"
 
+
+def _alert_text(alert):
+    """sec-ops alerts are objects; the picker shows only the message string."""
+    return alert.get("message", "") if isinstance(alert, dict) else str(alert)
+
+
 for pack_dir in sorted(PACKS_DIR.iterdir()):
     scenarios = pack_dir / "scenarios.json"
     if not scenarios.is_file():
         continue
     data = json.loads(scenarios.read_text())
     summaries = [
-        {"id": inc["id"], "title": inc.get("title", ""), "alert": inc.get("alert", "")}
+        {"id": inc["id"], "title": inc.get("title", ""), "alert": _alert_text(inc.get("alert", ""))}
         for inc in data["incidents"]
     ]
     body = json.dumps({"pack": pack_dir.name, "incidents": summaries}).encode()
