@@ -108,14 +108,19 @@ Domain knowledge is data, not orchestration code:
 
 ```text
 packs/
-└── it-ops/
-    ├── scenarios.json   # five labeled incidents and ground truth
-    └── rubric.md        # severity definitions injected into triage
+├── it-ops/
+│   ├── scenarios.json   # five labeled incidents and ground truth
+│   ├── rubric.md        # severity definitions injected into triage
+│   └── floor.json       # Ops Floor layout
+└── sec-ops/
+    ├── scenarios.json
+    ├── rubric.md
+    ├── playbook.json
+    ├── tools.py         # CVE lookup tool used by Diagnosis
+    └── floor.json
 ```
 
-The planned complete pack contract also includes `playbook.json`, `tools.py`, and
-`floor.json`. Security operations and supply-chain response are stretch packs after the
-core IT-ops path is green.
+Supply-chain response is a planned pack; it is not in the tree.
 
 Agents receive only observable incident data. `ground_truth` is reserved for the eval
 harness and is never included in an agent prompt.
@@ -148,10 +153,10 @@ architecture above is not yet fully shipped.
 | Central `llm_client.py` boundary | Complete |
 | Makers primary/fallback adapter and fallback event | Verified live: 5/5 it-ops scenarios end-to-end on the gateway, clean structured outputs, model gate confirmed (deepseek-v4-flash / minimax-m2.7) |
 | Commander factory and `policy.json` state-machine core | Live-wired into `pipeline.py`; Commander consulted at every `commander_decides` point, illegal moves overruled, retries capped |
-| Event envelope, validation, and gapless local sequencing | Implemented and emitted end-to-end by `pipeline.py`; KV write path pending (Track B) |
-| Makers session/KV persistence | Pending Track B recon and integration |
-| Production dashboard integration | Pending |
-| SMS, Ops Floor, sec-ops pack | Stretch; not yet shipped |
+| Event envelope, validation, and gapless local sequencing | Implemented and emitted end-to-end by `pipeline.py`; `agents/incident` publishes events to the Makers store and `/api/events` reads them back |
+| Makers session/KV persistence | Implemented: paused runs are snapshotted in the agent `context.store`; events, incidents, chaos flags and eval results go through `cloud-functions/_storage.py` |
+| Production dashboard integration | Implemented: `web/` runs incidents through `agents/incident`, polls `/api/events`, and records approvals through `/api/approval` |
+| SMS, Ops Floor, sec-ops pack | Implemented in code (SMS and sec-ops have tests): outbound SMS (`notify.py`), Twilio inbound approvals (`/api/sms/inbound`), `web/OpsFloor.jsx`, and `packs/sec-ops/` |
 
 The prior-prototype files (TrueFoundry `config.py`, the Streamlit app, the old FastAPI
 `api/` surface, the standalone `frontend/`, and the nested CrewAI scaffold) have been
@@ -175,27 +180,31 @@ layer, the Track B `cloud-functions/` and `web/` surface, and the shared contrac
 | `events.py` | Track A event production helper |
 | `schemas.py` | Structured Pydantic artifacts |
 | `incidents.py` | Pack loader (scenarios + rubric) |
+| `incident_chat.py` | Read-only Q&A over an incident's event log |
+| `notify.py` | Outbound on-call SMS (Twilio) |
 | `main.py` | Local incident-runner CLI (Track A verification) |
-| `packs/it-ops/` | IT-ops scenarios and severity rubric |
-| `cloud-functions/` | Makers cloud-function surface (Track B; day-one stub event stream) |
+| `packs/it-ops/`, `packs/sec-ops/` | Domain packs: scenarios, rubric, Ops Floor layout (sec-ops adds a playbook and CVE tool) |
+| `agents/` | Makers agents: `incident` (pipeline runner with pause/resume), `eval`, `chat`, `ping` (store probe) |
+| `cloud-functions/` | Makers `/api` cloud function: packs, incidents, events, approval, chaos, eval, SMS webhook |
 | `web/` + `index.html` | React interface served by root Vite (Track B) |
-| `chaos.py` / `evaluation.py` | Track B chaos console and eval board (awaiting integration) |
-| `tests/` | Track A policy, refactor, and model-failover tests |
+| `chaos.py` / `evaluation.py` | Chaos degradation applied by the pipeline; eval scoring used by `agents/eval` |
+| `scripts/seed_incidents.py` | Seeds pack incident summaries into `/api/incidents` |
+| `tests/` | Policy, pipeline, model-failover, agent-handler, SMS, sec-ops and chat tests |
 
 ## Local setup
 
 Requirements:
 
-- Python 3.12
-- Node.js 20
+- Python 3.12 (the tested version; call `python3.12` explicitly if your default `python3` is newer)
+- Node.js 20.19+ or 22.12+ (Vite 8)
 - EdgeOne Makers model-gateway credentials
 
 Create the environment:
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-local.txt
 
 cp .env.template .env
 ```
@@ -230,13 +239,15 @@ and `edgeone login`). Open http://localhost:5173 — `/api` is served by the loc
 
 UI-only (Vite, proxying `/api` to the deployed project) is `npm run dev:ui`.
 
-The production backend is the Makers cloud function in `cloud-functions/`; it currently
-serves the day-one stub event stream and is wired to the real pipeline at integration.
+The production backend is the Makers cloud function in `cloud-functions/` (store-backed
+`/api` routes) plus the Makers agents in `agents/` that run the pipeline. `requirements.txt`
+is the lean deploy manifest; `requirements-local.txt` adds the pinned local stack
+(crewai, litellm, pytest).
 
 Run tests:
 
 ```bash
-python3 -m pytest -q
+python -m pytest -q
 ```
 
 ## Two-track development
