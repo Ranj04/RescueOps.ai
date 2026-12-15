@@ -115,6 +115,13 @@ class GatewayLLM(LLM):
     _fallback_name: str = PrivateAttr()
     _state: _RunState = PrivateAttr()
 
+    def __new__(cls, **kwargs: Any) -> "GatewayLLM":
+        # crewai 1.15+ routes "openai/..." models to its native OpenAI provider
+        # unless is_litellm=True. The native provider strips the "openai/"
+        # prefix and returns a different class, which would bypass this
+        # subclass (and its fallback circuit) entirely. Stay on LiteLLM.
+        return super().__new__(cls, is_litellm=True, **kwargs)
+
     def __init__(
         self,
         *,
@@ -133,9 +140,10 @@ class GatewayLLM(LLM):
             "temperature": temperature,
             "max_retries": 0,
         }
-        super().__init__(model=model, **shared)
+        super().__init__(model=model, is_litellm=True, **shared)
         self._fallback_llm = LLM(
             model=_litellm_model(fallback_model),
+            is_litellm=True,
             **shared,
         )
         self._primary_name = primary_model
