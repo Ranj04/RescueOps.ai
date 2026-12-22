@@ -8,11 +8,11 @@
 -r requirements.txt
 # Pinned to the versions the test suite passes on (crewai 1.15+ port).
 crewai==1.15.52
-litellm==1.113.4
+litellm==1.114.2
 openai==2.54.0
-instructor==1.15.4
-pydantic==2.12.5
-fastapi==0.168.1
-uvicorn[standard]==0.57.0
+instructor==1.18.0
+pydantic==2.14.4
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 traceloop-sdk==0.64.1
 pytest==9.2.0
